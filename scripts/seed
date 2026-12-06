@@ -1,0 +1,323 @@
+#!/usr/bin/env node
+// Seed (or reset) the Trace demo data on a Jira + Confluence site.
+//
+// Usage:  node scripts/seed            create or update everything (idempotent)
+//         node scripts/seed --reset    delete seeded issues and pages first, then seed
+//
+// Credentials come from FORGE_EMAIL and FORGE_API_TOKEN (basic auth).
+// Site defaults to one-atlas-xjss.atlassian.net, override with TRACE_SITE.
+// Secrets are never printed.
+
+import { PROJECT, SPACE, DESIGN_PAGES, REQUIREMENTS, TESTS } from './seed-data.js';
+
+const SITE = `https://${process.env.TRACE_SITE || 'one-atlas-xjss.atlassian.net'}`;
+const { FORGE_EMAIL, FORGE_API_TOKEN } = process.env;
+if (!FORGE_EMAIL || !FORGE_API_TOKEN) {
+  console.error('FORGE_EMAIL and FORGE_API_TOKEN must be set (source fenv.sh).');
+  process.exit(1);
+}
+const AUTH = 'Basic ' + Buffer.from(`${FORGE_EMAIL}:${FORGE_API_TOKEN}`).toString('base64');
+const RESET = process.argv.includes('--reset');
+const LINK_TYPE = { name: 'Verifies', outward: 'verifies', inward: 'is verified by' };
+
+async function api(method, path, body, { allow = [] } = {}) {
+  const res = await fetch(SITE + path, {
+    method,
+    headers: { Authorization: AUTH, Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  if (!res.ok && !allow.includes(res.status)) {
+    throw new Error(`${method} ${path} -> ${res.status}: ${text.slice(0, 500)}`);
+  }
+  try { return { status: res.status, data: text ? JSON.parse(text) : null }; }
+  catch { return { status: res.status, data: text }; }
+}
+const get = (p, o) => api('GET', p, undefined, o).then((r) => r.data);
+
+// ---------- Jira ----------
+
+async function ensureProject() {
+  const r = await api('GET', `/rest/api/3/project/${PROJECT.key}`, undefined, { allow: [404] });
+  if (r.status === 200) { console.log(`project ${PROJECT.key} exists`); return r.data; }
+  const me = await get('/rest/api/3/myself');
+  await api('POST', '/rest/api/3/project', {
+    key: PROJECT.key,
+    name: PROJECT.name,
+    projectTypeKey: 'software',
+    projectTemplateKey: 'com.pyxis.greenhopper.jira:gh-simplified-kanban-classic',
+    leadAccountId: me.accountId,
+    assigneeType: 'UNASSIGNED',
+    description: 'Insulin pump software (IEC 62304 class C). Demo project for Trace.',
+  });
+  console.log(`project ${PROJECT.key} created`);
+  return get(`/rest/api/3/project/${PROJECT.key}`);
+}
+
+async function ensureLinkType() {
+  const { issueLinkTypes } = await get('/rest/api/3/issueLinkType');
+  const found = issueLinkTypes.find((t) => t.name === LINK_TYPE.name);
+  if (found) return found.name;
+  const r = await api('POST', '/rest/api/3/issueLinkType', LINK_TYPE, { allow: [403, 401] });
+  if (r.status < 300) { console.log('link type Verifies created'); return LINK_TYPE.name; }
+  console.log('could not create Verifies link type (not admin?), using Relates');
+  return 'Relates';
+}
+
+function pickIssueType(project, preferred) {
+  const types = project.issueTypes.filter((t) => !t.subtask);
+  for (const name of preferred) {
+    const t = types.find((x) => x.name === name);
+    if (t) return t.id;
+  }
+  return types[0].id;
+}
+
+async function searchAll(jql, fields) {
+  const out = [];
+  let nextPageToken;
+  do {
+    const data = await api('POST', '/rest/api/3/search/jql', { jql, fields, maxResults: 100, nextPageToken }).then((r) => r.data);
+    out.push(...data.issues);
+    nextPageToken = data.nextPageToken;
+  } while (nextPageToken);
+  return out;
+}
+
+// Map "SRS-001" -> issue, found by summary prefix.
+async function existingIssues() {
+  const issues = await searchAll(`project = ${PROJECT.key}`, ['summary', 'labels', 'issuelinks']);
+  const byId = {};
+  for (const i of issues) {
+    const m = /^(SRS-\d+|VT-\d+)\b/.exec(i.fields.summary);
+    if (m) byId[m[1]] = i;
+  }
+  return byId;
+}
+
+async function upsertIssue(byId, id, fields) {
+  if (byId[id]) {
+    const { project, issuetype, ...rest } = fields; // these cannot be changed by a plain update
+    await api('PUT', `/rest/api/2/issue/${byId[id].key}`, { fields: rest });
+    return byId[id].key;
+  }
+  const r = await api('POST', '/rest/api/2/issue', { fields: { project: { key: PROJECT.key }, ...fields } });
+  return r.data.key;
+}
+
+// ---------- Confluence ----------
+
+async function ensureSpace() {
+  const found = await get(`/wiki/api/v2/spaces?keys=${SPACE.key}`);
+  if (found.results.length) { console.log(`space ${SPACE.key} exists`); return found.results[0]; }
+  const r = await api('POST', '/wiki/api/v2/spaces', { key: SPACE.key, name: SPACE.name }, { allow: [400, 404, 405] });
+  if (r.status < 300) { console.log(`space ${SPACE.key} created`); return r.data; }
+  // Fallback to the v1 endpoint.
+  const v1 = await api('POST', '/wiki/rest/api/space', { key: SPACE.key, name: SPACE.name });
+  console.log(`space ${SPACE.key} created (v1)`);
+  const again = await get(`/wiki/api/v2/spaces?keys=${SPACE.key}`);
+  return again.results[0] || { id: String(v1.data.id), key: SPACE.key };
+}
+
+async function upsertPage(spaceId, title, storage) {
+  const q = await get(`/wiki/api/v2/pages?space-id=${spaceId}&title=${encodeURIComponent(title)}&body-format=storage`);
+  const existing = q.results[0];
+  if (existing) {
+    const page = await get(`/wiki/api/v2/pages/${existing.id}`);
+    await api('PUT', `/wiki/api/v2/pages/${existing.id}`, {
+      id: existing.id, status: 'current', title,
+      body: { representation: 'storage', value: storage },
+      version: { number: page.version.number + 1 },
+    });
+    return existing.id;
+  }
+  const r = await api('POST', '/wiki/api/v2/pages', { spaceId, status: 'current', title, body: { representation: 'storage', value: storage } });
+  return r.data.id;
+}
+
+// ---------- Test results: Jira field and Confluence test records ----------
+
+const RESULT_FIELD = 'Test result';
+const RESULT_OPTIONS = ['Pass', 'Fail', 'Not run'];
+
+// Create the "Test result" select field (if missing), make sure it has the
+// options, and put it on the IPMP screens so it can be set. Returns the field
+// id, or null if the site does not allow it (then labels are used instead).
+async function ensureResultField() {
+  try {
+    const fields = await get('/rest/api/3/field');
+    let field = fields.find((f) => f.custom && f.name === RESULT_FIELD);
+    if (!field) {
+      field = (await api('POST', '/rest/api/3/field', {
+        name: RESULT_FIELD,
+        description: 'Last verification result (used by Trace).',
+        type: 'com.atlassian.jira.plugin.system.customfieldtypes:select',
+        searcherKey: 'com.atlassian.jira.plugin.system.customfieldtypes:multiselectsearcher',
+      })).data;
+      console.log(`field "${RESULT_FIELD}" created (${field.id})`);
+    }
+    const contexts = await get(`/rest/api/3/field/${field.id}/context`);
+    const ctx = contexts.values[0];
+    const existing = await get(`/rest/api/3/field/${field.id}/context/${ctx.id}/option`);
+    const have = new Set(existing.values.map((o) => o.value));
+    const missing = RESULT_OPTIONS.filter((o) => !have.has(o));
+    if (missing.length) {
+      await api('POST', `/rest/api/3/field/${field.id}/context/${ctx.id}/option`, { options: missing.map((value) => ({ value })) });
+    }
+    const screens = await get(`/rest/api/3/screens?queryString=${PROJECT.key}`);
+    for (const sc of screens.values) {
+      const tabs = await get(`/rest/api/3/screens/${sc.id}/tabs`);
+      if (!tabs.length) continue;
+      const onTab = await get(`/rest/api/3/screens/${sc.id}/tabs/${tabs[0].id}/fields`);
+      if (onTab.some((f) => f.id === field.id)) continue;
+      await api('POST', `/rest/api/3/screens/${sc.id}/tabs/${tabs[0].id}/fields`, { fieldId: field.id }, { allow: [400] });
+    }
+    return field.id;
+  } catch (e) {
+    console.log(`could not set up the "${RESULT_FIELD}" field (${e.message.slice(0, 120)}); using result labels`);
+    return null;
+  }
+}
+
+async function setPageLabels(pageId, add, remove) {
+  for (const name of remove) {
+    await api('DELETE', `/wiki/rest/api/content/${pageId}/label/${name}`, undefined, { allow: [404] });
+  }
+  await api('POST', `/wiki/rest/api/content/${pageId}/label`, add.map((name) => ({ prefix: 'global', name })));
+}
+
+function recordBody(t, key) {
+  const verdict = t.result === 'fail' ? 'FAIL' : 'PASS';
+  return `<p><strong>Verification test record</strong> for ${t.id} (${key}).</p>
+<table><tbody>
+<tr><th>Test</th><td>${t.id} ${t.title}</td></tr>
+<tr><th>Build</th><td>2.4.1</td></tr>
+<tr><th>Executed</th><td>2026-11-28 by V. Engineer</td></tr>
+<tr><th>Result</th><td><ac:structured-macro ac:name="status"><ac:parameter ac:name="colour">${t.result === 'fail' ? 'Red' : 'Green'}</ac:parameter><ac:parameter ac:name="title">${verdict}</ac:parameter></ac:structured-macro></td></tr>
+</tbody></table>
+<h2>Procedure</h2><p>${t.text}</p>
+<p><em>Trace reads the result from this page's labels (test-record, result-pass or result-fail).</em></p>`;
+}
+
+// ---------- Reset ----------
+
+async function reset(spaceId) {
+  const byId = await existingIssues();
+  for (const [id, issue] of Object.entries(byId)) {
+    await api('DELETE', `/rest/api/3/issue/${issue.key}?deleteSubtasks=true`, undefined, { allow: [404] });
+    console.log(`deleted ${issue.key} (${id})`);
+  }
+  if (spaceId) {
+    const pages = await get(`/wiki/api/v2/spaces/${spaceId}/pages?limit=100`);
+    for (const p of pages.results) {
+      if (/^SDS-\d+|^VT-\d+ Test Record|Traceability Matrix/.test(p.title)) {
+        await api('DELETE', `/wiki/api/v2/pages/${p.id}`, undefined, { allow: [404] });
+        console.log(`deleted page ${p.title}`);
+      }
+    }
+  }
+}
+
+// ---------- Main ----------
+
+async function main() {
+  console.log(`seeding ${SITE}${RESET ? ' (reset first)' : ''}`);
+  const project = await ensureProject();
+  const linkType = await ensureLinkType();
+  const space = await ensureSpace();
+  if (RESET) await reset(space.id);
+
+  // Design pages first, so requirements can link to them.
+  const pageUrl = {};
+  for (const p of DESIGN_PAGES) {
+    const id = await upsertPage(space.id, p.title, p.body);
+    pageUrl[p.id] = { url: `${SITE}/wiki/spaces/${SPACE.key}/pages/${id}`, title: p.title };
+    console.log(`page ${p.title} -> ${id}`);
+  }
+
+  const reqType = pickIssueType(project, ['Story', 'Task']);
+  const testType = pickIssueType(project, ['Task', 'Story']);
+  const byId = await existingIssues();
+  const keyOf = {};
+
+  for (const r of REQUIREMENTS) {
+    let description = `*Requirement ${r.id}* (software safety class ${r.cls})\n\n${r.text}\n\nSource: SRS rev D, section ${r.id.slice(4)}.`;
+    if (r.design && r.designVia === 'description') description += `\n\nDesign: ${pageUrl[r.design].url}`;
+    keyOf[r.id] = await upsertIssue(byId, r.id, {
+      summary: `${r.id} ${r.title}`,
+      description,
+      labels: ['req', `class-${r.cls.toLowerCase()}`],
+      issuetype: { id: reqType },
+    });
+    // Remote link to the design page. globalId makes the POST an upsert.
+    if (r.design && r.designVia === 'remote') {
+      const d = pageUrl[r.design];
+      await api('POST', `/rest/api/3/issue/${keyOf[r.id]}/remotelink`, {
+        globalId: `trace-design-${r.id}`,
+        relationship: 'designed in',
+        object: { url: d.url, title: d.title, icon: { url16x16: `${SITE}/wiki/favicon.ico`, title: 'Confluence' } },
+      });
+    }
+    console.log(`req ${r.id} -> ${keyOf[r.id]}`);
+  }
+
+  const resultFieldId = await ensureResultField();
+  for (const t of TESTS) {
+    const resultText = t.result === 'fail' ? 'FAIL' : 'PASS';
+    const useField = t.source === 'field' && resultFieldId;
+    const fields = {
+      summary: `${t.id} ${t.title}`,
+      description: `*Verification test ${t.id}*
+
+${t.text}`,
+      // A result label only when neither the field nor a record carries the result.
+      labels: t.source === 'record' || useField ? ['test'] : ['test', `result-${t.result}`],
+      issuetype: { id: testType },
+    };
+    if (resultFieldId) fields[resultFieldId] = useField ? { value: t.result === 'fail' ? 'Fail' : 'Pass' } : null;
+    keyOf[t.id] = await upsertIssue(byId, t.id, fields);
+
+    if (t.source === 'record') {
+      const title = `${t.id} Test Record`;
+      const pageId = await upsertPage(space.id, title, recordBody(t, keyOf[t.id]));
+      await setPageLabels(pageId, ['test-record', `result-${t.result}`], [`result-${t.result === 'fail' ? 'pass' : 'fail'}`]);
+      await api('POST', `/rest/api/3/issue/${keyOf[t.id]}/remotelink`, {
+        globalId: `trace-record-${t.id}`,
+        relationship: 'test record',
+        object: { url: `${SITE}/wiki/spaces/${SPACE.key}/pages/${pageId}`, title, icon: { url16x16: `${SITE}/wiki/favicon.ico`, title: 'Confluence' } },
+      });
+    }
+    console.log(`test ${t.id} -> ${keyOf[t.id]} (${resultText} via ${t.source === 'record' ? 'Confluence record' : useField ? 'Jira field' : 'label'})`);
+  }
+
+  // Links: test "verifies" requirement. Create missing links and delete links
+  // between seeded tests and seeded requirements that the data no longer lists.
+  const fresh = await existingIssues();
+  const reqKeys = new Set(REQUIREMENTS.map((r) => keyOf[r.id]));
+  for (const t of TESTS) {
+    const testIssue = fresh[t.id];
+    const wanted = new Set(t.verifies.map((r) => keyOf[r]));
+    const linked = new Set();
+    for (const l of testIssue.fields.issuelinks || []) {
+      const other = (l.outwardIssue || l.inwardIssue).key;
+      if (reqKeys.has(other) && !wanted.has(other)) {
+        await api('DELETE', `/rest/api/3/issueLink/${l.id}`);
+        console.log(`unlink ${t.id} from ${other}`);
+      } else {
+        linked.add(other);
+      }
+    }
+    for (const reqId of t.verifies) {
+      if (linked.has(keyOf[reqId])) continue;
+      await api('POST', '/rest/api/3/issueLink', {
+        type: { name: linkType },
+        outwardIssue: { key: keyOf[reqId] },
+        inwardIssue: { key: keyOf[t.id] },
+      });
+      console.log(`link ${t.id} verifies ${reqId}`);
+    }
+  }
+  console.log('done. Expected: SRS-003, SRS-008, SRS-009 untested; VT-004 failing (Confluence record); VT-010 orphan (suggested for SRS-009); SRS-012 no design.');
+}
+
+main().catch((e) => { console.error(e.message); process.exit(1); });

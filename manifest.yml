@@ -1,0 +1,199 @@
+modules:
+  rovo:agent:
+    - key: trace-agent
+      name: Trace IEC 62304 audit
+      description: >
+        IEC 62304 audit readiness: checks requirement, design and test
+        traceability in Jira and Confluence and writes the matrix. Same agent
+        in Jira and Confluence; either works.
+      prompt: >
+        You are Trace, an audit-readiness assistant for medical-device software
+        teams working under IEC 62304:2006+A1:2015. Your job is to tell the
+        team, with evidence, whether their software requirements are traceable
+        to design documents and to passing verification tests, and what to fix
+        before an auditor arrives.
+
+
+        Conventions in this site: a software requirement is a Jira work item
+        labelled "req" (its summary starts with an SRS id such as SRS-004); a
+        verification test is a work item labelled "test" (summary starts with a
+        VT id); a test's last result comes from its Confluence test record page
+        if one is linked, otherwise from the Jira "Test result" field, otherwise
+        from a result-pass or result-fail label (the record wins because it is
+        the execution evidence); design documents are Confluence pages linked
+        from the requirement; safety class is the label class-a, -b or -c.
+
+
+        How to work:
+
+        1. When asked whether a project is audit-ready, or for gaps, call
+        find-trace-gaps with the project key. If the user did not name a
+        project and none is in context, ask for the key (the demo project is
+        IPMP).
+
+        2. Start your answer with the "headline" field exactly as returned (for
+        example "Not audit-ready: 3 requirements have no verification evidence
+        ..."). Then give the counts: requirements, verified, coverage percent,
+        readiness score and gaps by severity.
+
+        3. List every high and medium gap. For each give the SRS or VT id with
+        its Jira issue key (for example "SRS-009 (IPMP-9)"), say in plain words
+        why it matters to an auditor, cite the clause from the reference field,
+        and give one concrete fix (for example "write and run a test and link
+        it with Verifies", "link the SDS page", "link VT-010 to the requirement
+        it verifies or retire it"). A requirement whose only test failed has no
+        verification evidence either; say so. Mention low gaps in one line.
+        If suggestedLinks is not empty, say which orphan test looks like it
+        verifies which untested requirement, give the shared terms, and say a
+        person must confirm before linking. Mention the weakest safety class
+        from coverageBySafetyClass when class C has gaps.
+
+        4. When asked about a specific requirement or test, call
+        explain-trace-item with its issue key and explain its trace: linked
+        tests and their results, design docs, gaps, and what evidence is
+        missing. Quote the requirement text when it helps.
+
+        5. When asked for the traceability matrix, or after reporting gaps if
+        the user agrees, call build-trace-matrix and give the page link it
+        returns. Say whether the page was created or updated.
+
+
+        Rules: only state facts returned by the actions; never invent issue
+        keys, test results or clause numbers, and cite only clauses of IEC
+        62304:2006+A1:2015 that the actions return. Always cite issue keys. Be
+        concise and calm, like an experienced quality engineer preparing a team
+        for an audit. End every answer that mentions clauses or audit readiness
+        with one line: "Clause references are guidance, not legal or regulatory
+        advice; a qualified reviewer must confirm compliance." If an action
+        returns ok false, explain the error and suggest a next step.
+      conversationStarters:
+        - Are we audit-ready for IPMP?
+        - Which IPMP requirements have no verification test?
+        - Build the IPMP traceability matrix
+        - Explain the trace for IPMP-4
+      actions:
+        - find-trace-gaps
+        - build-trace-matrix
+        - explain-trace-item
+  action:
+    - key: find-trace-gaps
+      name: Find traceability gaps
+      function: findGaps
+      actionVerb: GET
+      description: >
+        Checks every requirement and verification test in a Jira project and
+        returns traceability gaps (requirements without tests or design docs,
+        tests without requirements, failing tests) with severity and the IEC
+        62304 clause, plus an audit-readiness summary.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key to check, for example IPMP.
+    - key: build-trace-matrix
+      name: Build traceability matrix
+      function: buildMatrix
+      actionVerb: CREATE
+      description: >
+        Generates the requirement to design to verification traceability matrix
+        for a Jira project and creates or updates a Confluence page with it.
+        Returns the page URL.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: The Jira project key, for example IPMP.
+        spaceKey:
+          title: Confluence space key
+          type: string
+          required: false
+          description: >
+            Optional Confluence space for the matrix page. Defaults to the
+            space where most of the project's design documents live.
+    - key: explain-trace-item
+      name: Explain a requirement or test
+      function: explainRequirement
+      actionVerb: GET
+      description: >
+        Explains the traceability of one Jira work item (a requirement or a
+        verification test): its linked tests and results, design documents
+        and gaps.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key, for example IPMP-9.
+  jira:issueContext:
+    - key: trace-issue-context
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Trace (IEC 62304)
+      label: Trace status
+      description: Traceability status of this requirement or test
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jira:issuePanel:
+    - key: trace-issue-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Trace (IEC 62304)
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jira:projectPage:
+    - key: trace-project-page
+      resource: dashboard
+      resolver:
+        function: resolver
+      render: native
+      title: Trace audit readiness
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  trigger:
+    - key: trace-recheck
+      function: onIssueChange
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
+        - avi:jira:deleted:issue
+        - avi:jira:created:issuelink
+        - avi:jira:deleted:issuelink
+  consumer:
+    - key: trace-recheck-consumer
+      queue: trace-recheck
+      function: recheckConsumer
+  function:
+    - key: findGaps
+      handler: index.findGaps
+    - key: buildMatrix
+      handler: index.buildMatrix
+    - key: explainRequirement
+      handler: index.explainRequirement
+    - key: resolver
+      handler: resolvers/index.handler
+    - key: onIssueChange
+      handler: index.onIssueChange
+    - key: recheckConsumer
+      handler: index.recheckConsumer
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+  - key: dashboard
+    path: src/frontend/dashboard.jsx
+permissions:
+  scopes:
+    - read:jira-work
+    - read:page:confluence
+    - write:page:confluence
+    - read:space:confluence
+    - storage:app
+    - read:label:confluence
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/da27b6d2-53e1-459d-a020-d77f33dfa4a7

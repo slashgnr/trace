@@ -5,7 +5,7 @@
 
 import { analyze, explainIssue, DISCLAIMER } from './trace.js';
 import { loadIssueContext, cleanProjectKey } from './data.js';
-import { checkProject, buildMatrixPage, forViewer, withPageTitles } from './service.js';
+import { checkProject, buildMatrixPage, forViewer, withPageTitles, getSettings, getLinkSuggestions } from './service.js';
 
 export { onIssueChange, recheckConsumer } from './triggers.js';
 
@@ -30,7 +30,9 @@ export async function findGaps(payload) {
   try {
     const key = projectKeyFrom(payload);
     if (!key) return { ok: false, error: 'No project key given. Ask the user which Jira project to check (for example IPMP).' };
-    const entry = await forViewer(await checkProject(key, { trigger: 'rovo' }));
+    // The project's label settings (defaults if none are saved) drive the check.
+    const settings = await getSettings(key);
+    const entry = await forViewer(await checkProject(key, { trigger: 'rovo', settings }), settings);
     const a = entry.analysis;
     console.log(`findGaps ${entry.projectKey}: ${a.gaps.length} gaps`);
     return {
@@ -66,13 +68,60 @@ export async function buildMatrix(payload) {
   }
 }
 
+/** Issue key from the action input or the Rovo context, validated. */
+function issueKeyFrom(payload) {
+  const issueKey = String(payload?.issueKey || payload?.context?.jira?.issueKey || '').trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(issueKey)) return null;
+  cleanProjectKey(issueKey.split('-')[0]);
+  return issueKey;
+}
+
+const SUGGESTION_NOTE =
+  'Wording match only, not proof. A person must confirm the test really verifies the requirement, then link the two ' +
+  "work items with Jira's own Link work item form. Trace never creates links.";
+
+/**
+ * Read-only: link suggestions for a requirement or test (orphan tests whose
+ * wording matches a requirement), the same ones the issue sidebar shows.
+ */
+export async function suggestLinks(payload) {
+  try {
+    const issueKey = issueKeyFrom(payload);
+    if (!issueKey) return { ok: false, error: 'Give a Jira issue key such as IPMP-9.' };
+    const r = await getLinkSuggestions(issueKey);
+    console.log(`suggestLinks ${issueKey}: ${r.kind}, ${r.suggestions.length} suggestion(s)`);
+    if (r.kind === 'other') {
+      return {
+        ok: true, issue: issueKey, kind: 'other', suggestions: [],
+        message: `${issueKey} is not a requirement or verification test under this project's Trace labels, or you cannot see it.`,
+      };
+    }
+    return {
+      ok: true,
+      issue: issueKey,
+      kind: r.kind,
+      checkedAt: r.checkedAt,
+      suggestions: r.suggestions.map((x) => ({
+        test: `${x.testDocId} (${x.testKey})`,
+        requirement: `${x.reqDocId} (${x.reqKey})`,
+        sharedTerms: x.sharedTerms,
+        requirementHasNoTest: x.reqUntested,
+        confidence: SUGGESTION_NOTE,
+      })),
+      message: r.suggestions.length ? SUGGESTION_NOTE : `No link suggestions for ${issueKey}.`,
+    };
+  } catch (e) {
+    return fail('suggestLinks', e);
+  }
+}
+
 export async function explainRequirement(payload) {
   try {
     const issueKey = String(payload?.issueKey || payload?.context?.jira?.issueKey || '').trim().toUpperCase();
     if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(issueKey)) return { ok: false, error: 'Give a Jira issue key such as IPMP-9.' };
-    cleanProjectKey(issueKey.split('-')[0]);
-    const snapshot = await loadIssueContext(issueKey);
-    const e = await withPageTitles(explainIssue(analyze(snapshot), snapshot.focusKey));
+    const settings = await getSettings(cleanProjectKey(issueKey.split('-')[0]));
+    const snapshot = await loadIssueContext(issueKey, 'user', settings);
+    const e = await withPageTitles(explainIssue(analyze(snapshot, settings), snapshot.focusKey));
     const focus = snapshot.issues[0];
     return {
       ok: true,

@@ -226,3 +226,13 @@ test('applyPageTitles fills viewer-visible page titles without mutating the cach
   const vt4 = titled.tests.find((t) => t.docId === 'VT-004');
   assert.equal(vt4.record.title, 'VT-004 Test Record', 'unknown pages keep their link title');
 });
+
+test('suggestionsFor returns the seeded VT-010 to SRS-009 suggestion from either side', async () => {
+  const { suggestionsFor } = await import('../src/trace.js');
+  const { issues, pages, keyOf } = seededSnapshot();
+  const a = analyze({ issues, pages });
+  const [fromReq] = suggestionsFor(a, keyOf['SRS-009']);
+  assert.equal(fromReq.testKey, keyOf['VT-010']);
+  assert.deepEqual(suggestionsFor(a, keyOf['VT-010']), [fromReq]);
+  assert.deepEqual(suggestionsFor(a, keyOf['SRS-001']), []);
+});

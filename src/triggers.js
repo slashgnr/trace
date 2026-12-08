@@ -14,7 +14,8 @@
 
 import { Queue } from '@forge/events';
 import { kvs } from '@forge/kvs';
-import { checkProject, getCached } from './service.js';
+import { checkProject, getCached, getSettings } from './service.js';
+import { traceLabels, anyLabelIn } from './settings.js';
 import { projectKeyOfIssue } from './data.js';
 
 export const BATCH_SECONDS = 30;
@@ -22,8 +23,9 @@ const STALE_MS = 5 * 60 * 1000; // a marker older than this is ignored (lost job
 const queue = new Queue({ key: 'trace-recheck' });
 const pendingKey = (projectKey) => `pending:${projectKey}`;
 
-const TRACE_LABELS = ['req', 'requirement', 'test', 'verification'];
-const hasTraceLabel = (labels = []) => labels.some((l) => TRACE_LABELS.includes(String(l).toLowerCase()));
+// The labels that make an issue one Trace checks come from the project's
+// settings (default req, requirement, test, verification).
+const hasTraceLabel = (labels = [], settings) => anyLabelIn(labels, traceLabels(settings));
 
 /** Work out the project (and labels) an event is about. */
 async function projectOf(event) {
@@ -55,8 +57,9 @@ export async function onIssueChange(event) {
       console.log(`${type}: no project found, skipped`);
       return;
     }
-    const cached = await getCached(target.projectKey);
-    if (!cached && !hasTraceLabel(target.labels)) {
+    const settings = await getSettings(target.projectKey);
+    const cached = await getCached(target.projectKey, settings);
+    if (!cached && !hasTraceLabel(target.labels, settings)) {
       console.log(`${type}: ${target.projectKey} is not a Trace project, skipped`);
       return;
     }

@@ -22,6 +22,9 @@ modules:
         from a result-pass or result-fail label (the record wins because it is
         the execution evidence); design documents are Confluence pages linked
         from the requirement; safety class is the label class-a, -b or -c.
+        These are the default labels; a project may map each one to its own
+        labels in the Settings section of the Trace dashboard, and the actions
+        already apply that mapping.
 
 
         How to work:
@@ -57,6 +60,15 @@ modules:
         the user agrees, call build-trace-matrix and give the page link it
         returns. Say whether the page was created or updated.
 
+        6. When asked which test could verify a requirement, which requirement
+        an orphan test belongs to, or how to fix a missing link for one issue,
+        call suggest-links with its issue key. For each suggestion give the
+        test and requirement ids with issue keys and the shared terms, and say
+        it is a wording match only: a person must confirm the test really
+        verifies the requirement and then create the link with Jira's own
+        Link work item form (on the issue, + then Link work item). Trace never
+        creates links. If there are no suggestions, say so.
+
 
         Rules: only state facts returned by the actions; never invent issue
         keys, test results or clause numbers, and cite only clauses of IEC
@@ -71,10 +83,12 @@ modules:
         - Which IPMP requirements have no verification test?
         - Build the IPMP traceability matrix
         - Explain the trace for IPMP-4
+        - Which test could verify IPMP-9?
       actions:
         - find-trace-gaps
         - build-trace-matrix
         - explain-trace-item
+        - suggest-links
   action:
     - key: find-trace-gaps
       name: Find traceability gaps
@@ -126,6 +140,20 @@ modules:
           type: string
           required: true
           description: The Jira issue key, for example IPMP-9.
+    - key: suggest-links
+      name: Suggest missing trace links
+      function: suggestLinks
+      actionVerb: GET
+      description: >
+        Read-only. For one requirement or test, returns orphan tests whose
+        wording matches a requirement, with shared terms. A person must confirm
+        and link them in Jira; this action changes nothing.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: The Jira issue key of a requirement or test, for example IPMP-9.
   jira:issueContext:
     - key: trace-issue-context
       resource: main
@@ -172,6 +200,8 @@ modules:
       handler: index.buildMatrix
     - key: explainRequirement
       handler: index.explainRequirement
+    - key: suggestLinks
+      handler: index.suggestLinks
     - key: resolver
       handler: resolvers/index.handler
     - key: onIssueChange

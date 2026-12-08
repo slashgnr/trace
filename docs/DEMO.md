@@ -117,11 +117,23 @@ the field cannot be created, Trace falls back to result labels.
 - `Which IPMP requirements have no verification test?`
 - `Explain the trace for IPMP-4` (a failing test, from its Confluence record)
 - `Explain the trace for IPMP-22` (an orphan test, with a link suggestion)
+- `Which test could verify IPMP-9?` (the read-only suggest-links action:
+  VT-010 shares wording with SRS-009; you confirm and link it with Jira's
+  **Link work item** form)
 - `Build the IPMP traceability matrix`
 
 **Without Rovo:** open the IPMP project and choose project tabs > **More** >
 **Trace audit readiness**, or open any IPMP issue and expand
 **Trace (IEC 62304)**.
+
+**Custom labels (optional):** on the Trace dashboard, scroll to **Settings** >
+**Show label settings**. The fields show the defaults the demo uses (`req`,
+`test`, `class-a/b/c`, `result-pass/result-fail`, `test-record`). As a project
+administrator, change one (for example set the requirement label to `srs`),
+click **Save**, and the dashboard re-checks with the new labels (0
+requirements until issues carry `srs`). Click **Use defaults**, then **Save**,
+to restore the demo. Users who are not project administrators see the fields
+read-only.
 
 **Notes**
 - The agent appears twice in the Rovo picker, once from the Jira install and

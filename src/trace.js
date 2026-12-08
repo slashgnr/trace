@@ -8,7 +8,9 @@
 //   }]
 //   pages (optional): [{ id, title, url }]  known Confluence pages, used for titles
 //
-// Conventions (kept deliberately simple for v0):
+// Conventions (kept deliberately simple for v0). Every label below is the
+// default; a project can map each role to its own labels (src/settings.js),
+// and the functions here take those settings as their last argument:
 //   - a requirement carries the label "req", a verification test the label "test"
 //   - a test's last result comes from, in order of precedence:
 //       1. a Confluence test record page linked from the test (page labels
@@ -25,6 +27,8 @@
 //   - any issue link between a test and a requirement counts as "verifies"
 //   - a design doc is a Confluence page URL (contains "/wiki/") in a remote link
 //     or in the requirement's description
+
+import { DEFAULT_SETTINGS, SETTING_KEYS, SETTING_NAMES, isDefault, labelIn, anyLabelIn } from './settings.js';
 
 export const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
 
@@ -74,11 +78,15 @@ export const SCORE_PENALTY = { high: 12, medium: 6, low: 2 };
 
 const CONFLUENCE_URL = /https?:\/\/[^\s"'<>|\]\[)]+\/wiki\/[^\s"'<>|\]\[)]+/g;
 
+// Labels of an issue or page, and "does it carry any of these" (ignoring case).
+const lowerLabels = (x) => (x?.labels || []).map((l) => String(l).toLowerCase());
+const hasAny = (labels, wanted) => anyLabelIn(labels, wanted);
+
 /** Return 'requirement', 'test' or null for an issue. */
-export function classify(issue) {
-  const labels = (issue.labels || []).map((l) => l.toLowerCase());
-  if (labels.includes('req') || labels.includes('requirement')) return 'requirement';
-  if (labels.includes('test') || labels.includes('verification')) return 'test';
+export function classify(issue, settings = DEFAULT_SETTINGS) {
+  const labels = lowerLabels(issue);
+  if (hasAny(labels, settings.requirement)) return 'requirement';
+  if (hasAny(labels, settings.test)) return 'test';
   return null;
 }
 
@@ -93,9 +101,9 @@ const normResult = (v) => {
  * The last result of a test and where it came from.
  * Returns { result: 'pass'|'fail'|'not-run', source, record, jiraResult, conflict }.
  */
-export function testEvidence(issue) {
-  const labels = (issue.labels || []).map((l) => l.toLowerCase());
-  const labelResult = labels.includes('result-fail') ? 'fail' : labels.includes('result-pass') ? 'pass' : null;
+export function testEvidence(issue, settings = DEFAULT_SETTINGS) {
+  const labels = lowerLabels(issue);
+  const labelResult = hasAny(labels, settings.fail) ? 'fail' : hasAny(labels, settings.pass) ? 'pass' : null;
   const fieldResult = normResult(issue.resultField);
   const jiraResult = fieldResult || labelResult;
   const jiraSource = fieldResult ? 'Jira field' : labelResult ? 'Jira label' : null;
@@ -116,15 +124,17 @@ export function testEvidence(issue) {
 }
 
 /** 'pass' | 'fail' | 'not-run' (see testEvidence for precedence). */
-export function testResult(issue) {
-  return testEvidence(issue).result;
+export function testResult(issue, settings = DEFAULT_SETTINGS) {
+  return testEvidence(issue, settings).result;
 }
 
-/** Safety class 'A' | 'B' | 'C' from a class-x label, else null. */
-export function safetyClass(issue) {
-  for (const l of issue.labels || []) {
-    const m = /^class-([abc])$/i.exec(l);
-    if (m) return m[1].toUpperCase();
+/** Safety class 'A' | 'B' | 'C' from a class label (default class-a/b/c), else null. */
+export function safetyClass(issue, settings = DEFAULT_SETTINGS) {
+  // The first class label on the issue wins, as before settings existed.
+  for (const l of lowerLabels(issue)) {
+    if (labelIn(l, settings.classA)) return 'A';
+    if (labelIn(l, settings.classB)) return 'B';
+    if (labelIn(l, settings.classC)) return 'C';
   }
   return null;
 }
@@ -153,7 +163,7 @@ export function pageIdFromUrl(url) {
 }
 
 /** All design docs (Confluence pages) a requirement points to, de-duplicated. */
-export function designLinks(issue, pages = []) {
+export function designLinks(issue, pages = [], settings = DEFAULT_SETTINGS) {
   const byId = new Map(pages.map((p) => [String(p.id), p]));
   const found = new Map();
   const add = (url, title, via) => {
@@ -161,7 +171,7 @@ export function designLinks(issue, pages = []) {
     const k = id || url;
     if (found.has(k)) return;
     const known = id ? byId.get(id) : null;
-    if (known?.labels?.includes('test-record')) return; // a test record is not a design doc
+    if (known && hasAny(lowerLabels(known), settings.testRecord)) return; // a test record is not a design doc
     found.set(k, { url, title: (known && known.title) || title || (id ? `Confluence page ${id}` : url), pageId: id, via });
   };
   for (const r of issue.remoteLinks || []) {
@@ -190,11 +200,12 @@ function makeGap(type, issue, message, relatedKeys = []) {
 
 /**
  * Analyse a project snapshot.
+ * settings: the project's label mapping (src/settings.js); defaults if omitted.
  * Returns { requirements, tests, gaps, summary }.
  */
-export function analyze({ issues = [], pages = [] } = {}) {
+export function analyze({ issues = [], pages = [] } = {}, settings = DEFAULT_SETTINGS) {
   const byKey = new Map(issues.map((i) => [i.key, i]));
-  const kind = new Map(issues.map((i) => [i.key, classify(i)]));
+  const kind = new Map(issues.map((i) => [i.key, classify(i, settings)]));
 
   // Neighbours of an issue that are of a given kind, via any link direction.
   const linked = (issue, wanted) => {
@@ -212,7 +223,7 @@ export function analyze({ issues = [], pages = [] } = {}) {
   for (const issue of issues) {
     if (kind.get(issue.key) !== 'test') continue;
     const reqs = linked(issue, 'requirement');
-    const ev = testEvidence(issue);
+    const ev = testEvidence(issue, settings);
     const result = ev.result;
     const row = {
       key: issue.key, docId: docId(issue), summary: issue.summary, status: issue.status,
@@ -243,7 +254,7 @@ export function analyze({ issues = [], pages = [] } = {}) {
   for (const issue of issues) {
     if (kind.get(issue.key) !== 'requirement') continue;
     const reqTests = linked(issue, 'test').map((t) => testByKey.get(t.key));
-    const designs = designLinks(issue, pages);
+    const designs = designLinks(issue, pages, settings);
     const id = docId(issue);
 
     let state;
@@ -255,7 +266,7 @@ export function analyze({ issues = [], pages = [] } = {}) {
     requirements.push({
       key: issue.key, docId: id, summary: issue.summary, status: issue.status,
       tests: reqTests.map((t) => ({ key: t.key, docId: t.docId, result: t.result, resultSource: t.resultSource })),
-      safetyClass: safetyClass(issue),
+      safetyClass: safetyClass(issue, settings),
       designs, state, traced: reqTests.length > 0 && designs.length > 0,
     });
 
@@ -315,7 +326,7 @@ export function analyze({ issues = [], pages = [] } = {}) {
   const otherMedium = gaps.filter((g) => g.severity === 'medium').length;
   if (otherMedium) parts.push(`${plural(otherMedium, 'other traceability gap', 'other traceability gaps')}`);
   const headline = requirements.length === 0
-    ? 'No requirements found (label work items "req").'
+    ? `No requirements found (label work items "${settings.requirement[0]}").`
     : auditReady
       ? `Audit-ready: all ${requirements.length} requirements traced to design and passing tests.`
       : `Not audit-ready: ${parts.join('; ')}.`;
@@ -349,6 +360,16 @@ export function explainIssue(analysis, issueKey) {
   return { kind: 'other', key: issueKey, gaps: [] };
 }
 
+/**
+ * Link suggestions that involve one issue: for a requirement, the orphan tests
+ * whose wording matches it; for a test, the requirement it seems to verify.
+ * These are the suggestions analyze() made, so the sidebar, dashboard and the
+ * suggest-links Rovo action always agree.
+ */
+export function suggestionsFor(analysis, issueKey) {
+  return (analysis.suggestions || []).filter((x) => x.testKey === issueKey || x.reqKey === issueKey);
+}
+
 // ---------- Confluence matrix rendering ----------
 
 export function escapeHtml(s) {
@@ -366,7 +387,9 @@ const lozenge = (colour, text) =>
 
 /**
  * Render the traceability matrix as Confluence storage format.
- * meta: { projectKey, siteUrl, generatedAt }
+ * meta: { projectKey, siteUrl, generatedAt, settings? }. When the project uses
+ * custom labels (settings differ from the defaults), the page lists them so a
+ * reader knows how requirements, tests and results were identified.
  */
 export function matrixToStorage(analysis, meta) {
   const { summary } = analysis;
@@ -391,9 +414,13 @@ export function matrixToStorage(analysis, meta) {
     `<tr><td>${lozenge(g.severity === 'high' ? 'Red' : g.severity === 'medium' ? 'Yellow' : 'Grey', g.severity.toUpperCase())}</td><td>${issueLink(g.issueKey, `${g.docId} (${g.issueKey})`)}</td><td>${escapeHtml(g.title)}</td><td>${escapeHtml(g.message)}</td><td>${escapeHtml(g.clause)}</td></tr>`).join('');
 
   const orphans = analysis.tests.filter((t) => t.verifies.length === 0);
+  const labelNote = meta.settings && !isDefault(meta.settings)
+    ? `<p>Project label settings: ${SETTING_KEYS.map((k) => `${escapeHtml(SETTING_NAMES[k])} <code>${escapeHtml(meta.settings[k].join(', '))}</code>`).join('; ')}.</p>`
+    : '';
 
   return [
     `<p>Generated by <strong>Trace</strong> from Jira project <strong>${escapeHtml(meta.projectKey)}</strong> on ${escapeHtml(meta.generatedAt)}. Regenerate it by asking Trace to build the matrix; manual edits will be overwritten.</p>`,
+    ...(labelNote ? [labelNote] : []),
     verdict,
     `<h2>Summary</h2><ul><li>Requirements: ${summary.requirements} (verified ${summary.verifiedRequirements}, coverage ${summary.coveragePercent}%)</li><li>Verification tests: ${summary.tests}</li><li>Gaps: ${summary.gaps} (high ${summary.high}, medium ${summary.medium}, low ${summary.low})</li></ul>`,
     `<h2>Requirement to design to verification</h2>`,

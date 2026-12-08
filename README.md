@@ -26,7 +26,7 @@ The dashboard and sidebar work without Rovo.
 - **Its one write is the matrix page.** When you click **Build matrix** (or ask
   the agent for the matrix), Trace creates or updates one Confluence page,
   "<project> Traceability Matrix (IEC 62304)". It also keeps a short result
-  cache in Forge storage.
+  cache and the project's label settings in Forge storage.
 - **No outside services.** Data stays in your Atlassian site.
 
 ## Judges: try it in 5 minutes
@@ -64,6 +64,22 @@ Expected starting numbers for the seeded project: score 40/100, 8 of 12
 requirements verified, 67% coverage, 6 gaps. The full walkthrough is in
 [docs/DEMO.md](docs/DEMO.md).
 
+## Project settings: your own labels
+
+The labels above are defaults. If a project uses other names (for example
+`srs` for requirements, `sw-class-c` for safety class C, or `passed` for a
+result), open the Trace dashboard, scroll to **Settings**, click **Show label
+settings** and enter the labels for: requirement, test, safety class A, B and
+C, pass result, fail result and Confluence test record. Each field takes one
+or more comma separated labels; an empty field uses the default. Saving clears
+the cached result, so the dashboard, issue panel, Rovo actions, event
+re-checks and the matrix all use the new labels at once.
+
+Settings are stored per project in Forge storage. Only project administrators
+(or Jira administrators) can save them; Trace checks this with Jira's "Get my
+permissions" API as the current user, so no extra scope is needed. Everyone
+who can open the dashboard can see them.
+
 ## How Trace compares
 
 Tools such as R4J (Requirements for Jira), Xray and Ketryx already give Jira
@@ -91,7 +107,8 @@ returns requirements, tests, gaps with severity and clause, link suggestions
 and a summary. `src/service.js` runs the engine, caches the result in Forge
 storage and redacts it per viewer, so a cached result never shows a title the
 viewer cannot see. Three front ends share that engine: the Rovo agent and its
-three actions (`src/index.js`), and the UI Kit dashboard and issue panel
+four actions (`src/index.js`: find gaps, build matrix, explain an item and the
+read-only suggest links), and the UI Kit dashboard and issue panel
 (`src/frontend`, via `src/resolvers`). Jira issue and issue-link events
 (`src/triggers.js`) queue one batched re-check per project 30 seconds after the
 first change, using a Forge async event queue. The matrix is rendered to
@@ -101,7 +118,7 @@ Confluence storage format and written as the user.
 
 ```
 npm install
-npm test              # unit tests for the checking engine
+npm test              # unit tests for the checking engine and settings
 forge deploy
 forge install -p Jira
 forge install -p Confluence

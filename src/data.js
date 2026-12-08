@@ -3,6 +3,7 @@
 // (src/trace.js) expects. All network code lives here; trace.js stays pure.
 
 import api, { route } from '@forge/api';
+import { DEFAULT_SETTINGS, traceLabelsJql, anyLabelIn } from './settings.js';
 
 // Product API client. 'user' (default) calls as the person asking, so Trace
 // only sees what they may see. 'app' is used by event triggers, where there is
@@ -124,18 +125,22 @@ async function getPages(ids, as) {
   return pages;
 }
 
-/** Give each test the Confluence test records it links to. */
-function attachTestRecords(issues, pages) {
+/**
+ * Give each test the Confluence test records it links to. settings supplies
+ * the test, test record and result labels (src/settings.js).
+ */
+function attachTestRecords(issues, pages, settings = DEFAULT_SETTINGS) {
   const byId = new Map(pages.map((p) => [p.id, p]));
+  const has = anyLabelIn; // case-insensitive label match
   for (const issue of issues) {
-    const isTest = issue.labels.some((l) => ['test', 'verification'].includes(l.toLowerCase()));
+    const isTest = has(issue.labels, settings.test);
     if (!isTest) continue;
     issue.testRecords = [];
     for (const r of issue.remoteLinks) {
       const m = /\/pages\/(\d+)/.exec(r.url || '');
       const page = m && byId.get(m[1]);
-      if (!page || !page.labels.includes('test-record')) continue;
-      const result = page.labels.includes('result-fail') ? 'fail' : page.labels.includes('result-pass') ? 'pass' : null;
+      if (!page || !has(page.labels, settings.testRecord)) continue;
+      const result = has(page.labels, settings.fail) ? 'fail' : has(page.labels, settings.pass) ? 'pass' : null;
       issue.testRecords.push({ url: r.url, title: r.title || `Confluence page ${page.id}`, result, updated: page.updated });
     }
   }
@@ -154,15 +159,19 @@ export function cleanProjectKey(key) {
   return k;
 }
 
-/** Snapshot of every requirement and test in a project. */
-export async function loadProject(projectKey, as = 'user') {
+/**
+ * Snapshot of every requirement and test in a project.
+ * settings: the project's label mapping (validated by src/settings.js, so the
+ * labels are safe to quote in JQL).
+ */
+export async function loadProject(projectKey, as = 'user', settings = DEFAULT_SETTINGS) {
   const key = cleanProjectKey(projectKey);
   const fieldId = await getResultFieldId(as);
-  const raw = await searchAll(`project = "${key}" AND labels in (req, requirement, test, verification) ORDER BY key`, as, fieldId ? [fieldId] : []);
+  const raw = await searchAll(`project = "${key}" AND labels in ${traceLabelsJql(settings)} ORDER BY key`, as, fieldId ? [fieldId] : []);
   // Remote links give requirements their design docs and tests their records.
   const issues = await Promise.all(raw.map(async (r) => toSnapshotIssue(r, await getRemoteLinks(r.key, as), fieldId)));
   const pages = await getPages(issues.flatMap(pageIdsIn), as);
-  attachTestRecords(issues, pages);
+  attachTestRecords(issues, pages, settings);
   return { projectKey: key, issues, pages };
 }
 
@@ -171,7 +180,7 @@ export async function loadProject(projectKey, as = 'user') {
  * explainRequirement. Neighbours get only the back-link to the focus issue, so
  * the engine never reports gaps about them that we did not load data for.
  */
-export async function loadIssueContext(issueKey, as = 'user') {
+export async function loadIssueContext(issueKey, as = 'user', settings = DEFAULT_SETTINGS) {
   const fieldId = await getResultFieldId(as);
   const extra = fieldId ? [fieldId] : [];
   const res = await client(as).requestJira(route`/rest/api/3/issue/${issueKey}?fields=${[...FIELDS, ...extra].join(',')}`);
@@ -190,7 +199,7 @@ export async function loadIssueContext(issueKey, as = 'user') {
   }
   const issues = [focus, ...neighbours];
   const pages = await getPages(issues.flatMap(pageIdsIn), as);
-  attachTestRecords(issues, pages);
+  attachTestRecords(issues, pages, settings);
   return { focusKey: focus.key, issues, pages };
 }
 
@@ -246,6 +255,24 @@ export function guessSpaceKey(analysis, fallback) {
   return best ? best[0] : fallback;
 }
 
+/**
+ * True if the current user may administer the project (project admin or Jira
+ * admin). Uses "Get my permissions", whose documented OAuth scope is
+ * read:jira-work (Jira REST v3 OpenAPI spec), so no new scope is needed.
+ */
+export async function canAdministerProject(projectKey) {
+  const key = cleanProjectKey(projectKey);
+  const res = await client('user').requestJira(
+    route`/rest/api/3/mypermissions?projectKey=${key}&permissions=ADMINISTER_PROJECTS,ADMINISTER`,
+  );
+  if (!res.ok) {
+    console.warn(`mypermissions for ${key} failed: ${res.status}`);
+    return false;
+  }
+  const p = (await res.json()).permissions || {};
+  return Boolean(p.ADMINISTER_PROJECTS?.havePermission || p.ADMINISTER?.havePermission);
+}
+
 /** Project key of an issue by id or key (used by link triggers, which only carry ids). */
 export async function projectKeyOfIssue(idOrKey, as = 'app') {
   const res = await client(as).requestJira(route`/rest/api/3/issue/${idOrKey}?fields=project,labels`);
@@ -255,7 +282,7 @@ export async function projectKeyOfIssue(idOrKey, as = 'app') {
 }
 
 /** Map of key -> summary for Trace issues in a project that the viewer can see. */
-export async function visibleSummaries(projectKey) {
+export async function visibleSummaries(projectKey, settings = DEFAULT_SETTINGS) {
   const key = cleanProjectKey(projectKey);
   const out = new Map();
   let nextPageToken;
@@ -263,7 +290,7 @@ export async function visibleSummaries(projectKey) {
     const res = await client('user').requestJira(route`/rest/api/3/search/jql`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ jql: `project = "${key}" AND labels in (req, requirement, test, verification)`, fields: ['summary'], maxResults: 100, nextPageToken }),
+      body: JSON.stringify({ jql: `project = "${key}" AND labels in ${traceLabelsJql(settings)}`, fields: ['summary'], maxResults: 100, nextPageToken }),
     });
     const data = await json(res, 'visibility search');
     for (const i of data.issues) out.set(i.key, i.fields.summary);

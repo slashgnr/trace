@@ -1,16 +1,116 @@
-# Trace: IEC 62304 audit readiness for Jira and Confluence
+# Trace: IEC 62304 audit readiness
 
-Trace is an Atlassian Forge app for medical device software teams. It checks that every software requirement in Jira is linked to a design document in Confluence and to a passing verification test, the traceability IEC 62304 asks for, and shows what an auditor would find.
+Trace is a Forge app for Jira and Confluence. It checks the traceability that
+IEC 62304 asks for: every software requirement should link to a design document
+and to a passing verification test. It shows a readiness score, the gaps an
+auditor would find (each tied to the IEC 62304:2006+A1:2015 clause it affects),
+and coverage by safety class, and it can write the traceability matrix to a
+Confluence page.
 
-- **Project dashboard:** readiness score, coverage, every gap ranked by severity with its IEC 62304 clause, and coverage by safety class.
-- **Issue sidebar:** untested requirements, safety class, and the orphan test that probably verifies it (a person confirms every link).
-- **Traceability matrix:** one click writes it to Confluence.
-- **Rovo agent:** ask "is IPMP audit-ready?" and get the headline, gaps and fixes.
+Trace works in three places:
 
-Demo video: https://youtu.be/YCZoJfqK59E
+- **Project dashboard:** project tabs > More > **Trace audit readiness**.
+- **Issue sidebar:** open a requirement or test and expand **Trace (IEC 62304)**.
+- **Rovo agent:** **Trace IEC 62304 audit** ("Is project IPMP audit-ready?").
 
-Trace runs entirely on Atlassian Forge and calls no outside services. See [Privacy](docs/PRIVACY.md) and [Terms](docs/TERMS.md). Judges and testers: [docs/DEMO.md](docs/DEMO.md).
+The dashboard and sidebar work without Rovo.
 
-Trace helps find traceability gaps. It is not a certification tool and does not replace your quality system or regulatory advice.
+## What Trace changes, and what it does not
 
-Built for Atlassian Codegeist 2026 by Trace Labs, with AI coding assistance; every change was reviewed and tested.
+- **Read-only in Jira.** Trace has only the `read:jira-work` scope. It never
+  creates, edits or links work items.
+- **It suggests links; you make them.** When an orphan test shares wording with
+  an untested requirement, the sidebar and dashboard suggest the link. You
+  create it with Jira's own **Link work item** form. Trace re-checks about 30
+  seconds after the link appears.
+- **Its one write is the matrix page.** When you click **Build matrix** (or ask
+  the agent for the matrix), Trace creates or updates one Confluence page,
+  "<project> Traceability Matrix (IEC 62304)". It also keeps a short result
+  cache in Forge storage.
+- **No outside services.** Data stays in your Atlassian site.
+
+## Judges: try it in 5 minutes
+
+1. **Install.** Use the install link from the Codegeist submission. Install it
+   in **both Jira and Confluence** on the same site (Jira is read, Confluence
+   receives the matrix page).
+2. **Get sample data.** Either:
+   - Seed the demo project (Node 22 or later, Jira and Confluence admin rights):
+     ```
+     npm install
+     export FORGE_EMAIL=you@example.com
+     export FORGE_API_TOKEN=<an Atlassian API token for that user>
+     export TRACE_SITE=your-site.atlassian.net
+     node scripts/seed
+     ```
+     This creates project and space **IPMP** with 12 requirements, 10 tests,
+     design pages and test records. It is safe to run again.
+   - Or make a few issues by hand in any Jira project: label requirements
+     `req` and tests `test`, add `class-a`, `class-b` or `class-c` for safety
+     class, link each test to its requirement with any link type, and set a
+     test result with the label `result-pass` or `result-fail`. Leave one
+     requirement without a test to see a gap.
+3. **Click.**
+   - Project tabs > More > **Trace audit readiness**: score, gaps, coverage by
+     safety class, "Possible missing links", **Build matrix**.
+   - Open an untested requirement (IPMP-9 in the demo) and expand
+     **Trace (IEC 62304)** in the details area.
+   - Link the suggested test with Jira's **+** > **Link work item**, wait about
+     30 seconds, then reload the dashboard and watch the score rise.
+   - Ask Rovo: choose the agent **Trace IEC 62304 audit** and type
+     `Is project IPMP audit-ready?`.
+
+Expected starting numbers for the seeded project: score 40/100, 8 of 12
+requirements verified, 67% coverage, 6 gaps. The full walkthrough is in
+[docs/DEMO.md](docs/DEMO.md).
+
+## How Trace compares
+
+Tools such as R4J (Requirements for Jira), Xray and Ketryx already give Jira
+teams requirements and test traceability. Trace is narrower and adds three
+things on top of plain traceability:
+
+- **IEC 62304 clause mapping.** Every gap names the clause an auditor would
+  cite (for example 5.7.1 for an untested requirement, 5.7.5 for a missing
+  test record).
+- **Safety class awareness.** Coverage is reported per IEC 62304 safety class
+  (A, B, C), so a class C hole stands out.
+- **A Rovo agent** that answers "are we audit-ready?" with the headline, the
+  gaps, the clauses and one fix per gap, grounded only in what the checking
+  engine returned.
+
+Trace works with the issues, links and Confluence pages a team already has; it
+does not add its own requirement or test issue types.
+
+## Architecture
+
+Trace is one Forge app (Node.js 24 runtime, UI Kit with native render). A pure
+checking engine (`src/trace.js`) takes a snapshot of a project's issues, issue
+links and linked Confluence pages (`src/data.js`, read as the current user) and
+returns requirements, tests, gaps with severity and clause, link suggestions
+and a summary. `src/service.js` runs the engine, caches the result in Forge
+storage and redacts it per viewer, so a cached result never shows a title the
+viewer cannot see. Three front ends share that engine: the Rovo agent and its
+three actions (`src/index.js`), and the UI Kit dashboard and issue panel
+(`src/frontend`, via `src/resolvers`). Jira issue and issue-link events
+(`src/triggers.js`) queue one batched re-check per project 30 seconds after the
+first change, using a Forge async event queue. The matrix is rendered to
+Confluence storage format and written as the user.
+
+## Develop
+
+```
+npm install
+npm test              # unit tests for the checking engine
+forge deploy
+forge install -p Jira
+forge install -p Confluence
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+Clause references are guidance to IEC 62304:2006+A1:2015, not legal or
+regulatory advice. Trace is decision support; a qualified reviewer must confirm
+traceability and compliance.

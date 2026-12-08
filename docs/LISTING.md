@@ -12,12 +12,14 @@ Trace checks that every software requirement is linked to a design document and 
 
 ## Highlights
 1. **Readiness at a glance.** A project dashboard with a readiness score, coverage, and every gap ranked by severity, each tied to the IEC 62304 clause it affects.
-2. **Fix gaps where you work.** The issue sidebar shows whether a requirement is untested, its safety class, and which orphan test probably verifies it. A person confirms every link; Trace never links on its own.
+2. **Fix gaps where you work.** The issue sidebar shows whether a requirement is untested, its safety class, and suggests which orphan test probably verifies it. You make the link with Jira's own Link work item form; Trace never changes your issues and re-checks about 30 seconds after the link appears.
 3. **Matrix and Rovo agent.** One click writes the traceability matrix to Confluence. Ask the Trace Rovo agent "is IPMP audit-ready?" and get the headline, the gaps and the fixes.
 
 ## How it works
 - Requirements are Jira work items labelled `req`; tests are labelled `test`; safety class is `class-a/b/c`.
 - Test results come from the linked Confluence test record, then the "Test result" field, then a result label.
+- Read-only in Jira (only the read:jira-work scope). The one thing Trace writes is the traceability matrix page in Confluence, when you ask for it.
+- The dashboard is under the project tabs: More > Trace audit readiness.
 - Data stays in your Atlassian site. Trace runs on Forge and calls no outside services.
 
 ## Disclaimer

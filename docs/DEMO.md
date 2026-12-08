@@ -5,6 +5,11 @@ requirement should link to a design document and to a passing verification
 test. It works in three places: a Rovo agent, a project dashboard and an issue
 sidebar panel. The dashboard and panel work without Rovo.
 
+Trace is read-only in Jira: it never creates, edits or links work items. The
+sidebar and dashboard suggest a missing link; you create it with Jira's own
+**Link work item** form. Trace's only write is the traceability matrix page in
+Confluence, when you ask for it.
+
 Demo site: https://one-atlas-xjss.atlassian.net, Jira project **IPMP**
 (INSULIN-PUMP), Confluence space **IPMP**.
 
@@ -64,7 +69,8 @@ software is IEC 62304 class C. Are we ready?"
 1. Open IPMP-9 (`/browse/IPMP-9`).
 2. In the right-hand details area, expand **Trace (IEC 62304)**.
 3. Show the red "Untested" lozenge, the linked design doc (SDS-01) and the
-   suggestion that VT-010 (IPMP-22) shares its wording.
+   suggestion that VT-010 (IPMP-22) shares its wording. Trace only suggests;
+   the next step makes the link with Jira's own form.
 
 **2:00 to 2:40. Fix it.**
 1. Still on IPMP-9, click the **+** button under the title, then **Link work item**.
@@ -113,8 +119,9 @@ the field cannot be created, Trace falls back to result labels.
 - `Explain the trace for IPMP-22` (an orphan test, with a link suggestion)
 - `Build the IPMP traceability matrix`
 
-**Without Rovo:** open the IPMP project and choose **Apps > Trace audit
-readiness**, or open any IPMP issue and expand **Trace (IEC 62304)**.
+**Without Rovo:** open the IPMP project and choose project tabs > **More** >
+**Trace audit readiness**, or open any IPMP issue and expand
+**Trace (IEC 62304)**.
 
 **Notes**
 - The agent appears twice in the Rovo picker, once from the Jira install and
